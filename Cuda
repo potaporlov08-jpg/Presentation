@@ -1,0 +1,76 @@
+%%writefile vector_add.cu
+#include <iostream>
+#include <cuda_runtime.h>
+
+// КЛЮЧЕВОЕ СЛОВО __global__: объявляет "CUDA-ядро".
+__global__ void addVectorsCUDA(const float* a, const float* b, float* c, int n) {
+
+    // ИЕРАРХИЯ ПОТОКОВ: вычисляем уникальный глобальный индекс для текущего потока.
+    // blockDim.x - размер блока (сколько потоков в одном блоке),
+    // blockIdx.x - номер текущего блока,
+    // threadIdx.x - номер потока внутри своего блока.
+    int i = blockDim.x * blockIdx.x + threadIdx.x;
+
+    if (i < n) {
+        c[i] = a[i] + b[i]; // Каждый отдельный поток выполняет ровно одно сложение!
+    }
+}
+
+int main() {
+    int n = 10000000;
+    size_t bytes = n * sizeof(float);
+
+    // 1. ВЫДЕЛЕНИЕ ПАМЯТИ НА CPU
+    float *h_a = new float[n];
+    float *h_b = new float[n];
+    float *h_c = new float[n];
+
+    for(int i = 0; i < n; i++) {
+        h_a[i] = 1.5;
+        h_b[i] = 2.5;
+    }
+
+    // 2. ВЫДЕЛЕНИЕ ПАМЯТИ НА GPU
+    float *d_a, *d_b, *d_c;
+    cudaMalloc(&d_a, bytes);
+    cudaMalloc(&d_b, bytes);
+    cudaMalloc(&d_c, bytes);
+
+    // 3. ПЕРЕДАЧА ДАННЫХ С CPU НА GPU
+    // Копируем массивы через шину PCIe из оперативной памяти в видеопамять
+    cudaMemcpy(d_a, h_a, bytes, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_b, h_b, bytes, cudaMemcpyHostToDevice);
+
+    // НАСТРОЙКА ЗАМЕРА ВРЕМЕНИ (Специальные события CUDA, чтобы точно замерить GPU)
+    cudaEvent_t start, stop;
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+
+    cudaEventRecord(start); // Фиксируем старт
+
+    // 4. КОНФИГУРАЦИЯ ЗАПУСКА И ВЫЗОВ ЯДРА
+    int threadsPerBlock = 256; // Количество потоков в одном блоке (стандартное значение — 256 или 512)
+    int blocksPerGrid = (n + threadsPerBlock - 1) / threadsPerBlock; // Сколько блоков нужно, чтобы покрыть все элементы
+
+    // СИНТАКСИС ТРОЙНЫХ УГЛОВЫХ СКОБОК <<<Блоки, Потоки>>> запускает функцию на GPU!
+    addVectorsCUDA<<<blocksPerGrid, threadsPerBlock>>>(d_a, d_b, d_c, n);
+
+    cudaEventRecord(stop); // Фиксируем окончание работы ядра
+    cudaEventSynchronize(stop); // Ждем завершения всех потоков на GPU
+
+    float milliseconds = 0;
+    cudaEventElapsedTime(&milliseconds, start, stop); // Вычисляем прошедшее время в мс
+
+    // 5. КОПИРОВАНИЕ РЕЗУЛЬТАТОВ ОБРАТНО С GPU НА CPU
+    // Забираем готовый посчитанный массив из видеопамяти обратно в оперативную память компьютера
+    cudaMemcpy(h_c, d_c, bytes, cudaMemcpyDeviceToHost);
+
+    // Вывод результатов замера
+    std::cout << "GPU Time: " << milliseconds << " ms" << std::endl;
+
+    // 6. ОЧИСТКА ПАМЯТИ
+    delete[] h_a; delete[] h_b; delete[] h_c;
+    cudaFree(d_a); cudaFree(d_b); cudaFree(d_c);
+
+    return 0;
+}
