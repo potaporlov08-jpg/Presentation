@@ -1,0 +1,89 @@
+#include <iostream>
+#include <CL/cl.h>
+
+const char* kernelSource = R"(
+    __kernel void addVectorsOpenCL(__global const float* a,
+                                   __global const float* b,
+                                   __global float* c,
+                                   int n) {
+        int i = get_global_id(0);
+        if (i < n) {
+            c[i] = a[i] + b[i];
+        }
+    }
+)";
+
+int main() {
+    const int n = 1000000;
+    size_t dataSize = n * sizeof(float);
+
+    float* h_a = new float[n];
+    float* h_b = new float[n];
+    float* h_c = new float[n];
+    for (int i = 0; i < n; i++) { h_a[i] = 1.0f; h_b[i] = 2.0f; }
+
+    // 1. Платформа и устройство
+    cl_platform_id platform;
+    cl_device_id device;
+    cl_int err;
+
+    err = clGetPlatformIDs(1, &platform, NULL);
+    if (err != CL_SUCCESS) { std::cerr << "clGetPlatformIDs: " << err << "\n"; return 1; }
+
+    err = clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 1, &device, NULL);
+    if (err != CL_SUCCESS) {
+        std::cerr << "GPU не найден, пробую CPU...\n";
+        err = clGetDeviceIDs(platform, CL_DEVICE_TYPE_CPU, 1, &device, NULL);
+        if (err != CL_SUCCESS) { std::cerr << "Нет устройств OpenCL!\n"; return 1; }
+    }
+
+    // 2. Контекст
+    cl_context context = clCreateContext(NULL, 1, &device, NULL, NULL, &err);
+    if (err != CL_SUCCESS) { std::cerr << "clCreateContext: " << err << "\n"; return 1; }
+
+    // 3. Очередь (НОВЫЙ API, без deprecated)
+    const cl_queue_properties queueProps[] = { 0 };
+    cl_command_queue queue = clCreateCommandQueueWithProperties(context, device, queueProps, &err);
+    if (err != CL_SUCCESS) { std::cerr << "CreateQueue: " << err << "\n"; return 1; }
+
+    // 4. Буферы
+    cl_mem bufA = clCreateBuffer(context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, dataSize, h_a, &err);
+    cl_mem bufB = clCreateBuffer(context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, dataSize, h_b, &err);
+    cl_mem bufC = clCreateBuffer(context, CL_MEM_WRITE_ONLY, dataSize, NULL, &err);
+
+    // 5. Программа и ядро
+    cl_program program = clCreateProgramWithSource(context, 1, &kernelSource, NULL, &err);
+    err = clBuildProgram(program, 1, &device, NULL, NULL, NULL);
+    if (err != CL_SUCCESS) {
+        char log[4096];
+        clGetProgramBuildInfo(program, device, CL_PROGRAM_BUILD_LOG, sizeof(log), log, NULL);
+        std::cerr << "Ошибка ядра:\n" << log << "\n"; return 1;
+    }
+    cl_kernel kernel = clCreateKernel(program, "addVectorsOpenCL", &err);
+
+    // 6. Аргументы
+    clSetKernelArg(kernel, 0, sizeof(cl_mem), &bufA);
+    clSetKernelArg(kernel, 1, sizeof(cl_mem), &bufB);
+    clSetKernelArg(kernel, 2, sizeof(cl_mem), &bufC);
+    clSetKernelArg(kernel, 3, sizeof(int), &n);
+
+    // 7. Запуск
+    size_t globalSize = n;
+    err = clEnqueueNDRangeKernel(queue, kernel, 1, NULL, &globalSize, NULL, 0, NULL, NULL);
+    if (err != CL_SUCCESS) { std::cerr << "Enqueue: " << err << "\n"; return 1; }
+
+    // 8. Чтение результата
+    clEnqueueReadBuffer(queue, bufC, CL_TRUE, 0, dataSize, h_c, 0, NULL, NULL);
+
+    std::cout << "h_c[0]      = " << h_c[0]    << " (ожидается 3)\n";
+    std::cout << "h_c[999999] = " << h_c[n - 1] << " (ожидается 3)\n";
+    std::cout << "OpenCL успешно выполнен!\n";
+
+    // 9. Очистка
+    clReleaseMemObject(bufA); clReleaseMemObject(bufB); clReleaseMemObject(bufC);
+    clReleaseKernel(kernel); clReleaseProgram(program);
+    clReleaseCommandQueue(queue); clReleaseContext(context);
+    delete[] h_a; delete[] h_b; delete[] h_c;
+
+    return 0;
+}
